@@ -1,7 +1,7 @@
 # Dependabot (frostyard/core ADR-0071 row B13). This repository has 4
 # ecosystems with a manifest: the actions the workflows pin (github-actions),
-# go.mod (gomod), the 3 Containerfiles under .docker, .devcontainer and
-# test/image/ucore (docker), and the site's package.json (npm).
+# go.mod (gomod), .docker/Dockerfile, .devcontainer/Dockerfile and
+# test/image/ucore/Containerfile (docker), and the site's package.json (npm).
 # Each entry has 1 group with `patterns: ["*"]`, so it opens at most 1
 # version-update PR for each run (frostyard/core ADR-0075). Each entry's
 # schedule is only `interval: monthly`, so GitHub runs it on the 1st of the
