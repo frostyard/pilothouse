@@ -37,22 +37,24 @@ func (r *Registry) Register(module Module) error {
 		return fmt.Errorf("module manifest requires id, name, and path")
 	}
 	for _, registered := range r.modules {
-		if registered.Manifest().ID == manifest.ID {
+		existing := registered.Manifest()
+		if existing.ID == manifest.ID {
 			return fmt.Errorf("module %q already registered", manifest.ID)
 		}
-		if registered.Manifest().Path == manifest.Path {
+		if existing.Path == manifest.Path {
 			return fmt.Errorf("module path %q already registered", manifest.Path)
 		}
 	}
 	r.modules = append(r.modules, module)
 	slices.SortStableFunc(r.modules, func(a, b Module) int {
-		if a.Manifest().Order != b.Manifest().Order {
-			return a.Manifest().Order - b.Manifest().Order
+		am, bm := a.Manifest(), b.Manifest()
+		if am.Order != bm.Order {
+			return am.Order - bm.Order
 		}
-		if a.Manifest().Name < b.Manifest().Name {
+		if am.Name < bm.Name {
 			return -1
 		}
-		if a.Manifest().Name > b.Manifest().Name {
+		if am.Name > bm.Name {
 			return 1
 		}
 		return 0
