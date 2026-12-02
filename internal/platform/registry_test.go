@@ -42,12 +42,12 @@ func TestRegistryValidatesRequiredMetadata(t *testing.T) {
 
 func TestRegistryOrdersByOrderThenName(t *testing.T) {
 	registry, err := NewRegistry(
-		stubModule{manifest: Manifest{ID: "z", Name: "Zeta", Order: 20, Path: "/z"}},
-		stubModule{manifest: Manifest{ID: "b", Name: "Beta", Order: 10, Path: "/b"}},
-		stubModule{manifest: Manifest{ID: "a", Name: "Alpha", Order: 10, Path: "/a"}},
+		stubModule{manifest: Manifest{ID: "aardvark", Name: "Aardvark", Order: 20, Path: "/aardvark"}},
+		stubModule{manifest: Manifest{ID: "beta", Name: "Beta", Order: 10, Path: "/beta"}},
+		stubModule{manifest: Manifest{ID: "alpha", Name: "Alpha", Order: 10, Path: "/alpha"}},
 	)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"a", "b", "z"}, manifestIDs(registry))
+	assert.Equal(t, []string{"alpha", "beta", "aardvark"}, manifestIDs(registry))
 }
 
 func TestRegistryKeepsRegistrationOrderForEqualKeys(t *testing.T) {
