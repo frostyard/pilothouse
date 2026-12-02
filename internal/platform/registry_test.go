@@ -39,3 +39,48 @@ func TestRegistryValidatesRequiredMetadata(t *testing.T) {
 	_, err := NewRegistry(stubModule{manifest: Manifest{Name: "Missing", Path: "/missing"}})
 	require.EqualError(t, err, "module manifest requires id, name, and path")
 }
+
+func TestRegistryOrdersByOrderThenName(t *testing.T) {
+	registry, err := NewRegistry(
+		stubModule{manifest: Manifest{ID: "z", Name: "Zeta", Order: 20, Path: "/z"}},
+		stubModule{manifest: Manifest{ID: "b", Name: "Beta", Order: 10, Path: "/b"}},
+		stubModule{manifest: Manifest{ID: "a", Name: "Alpha", Order: 10, Path: "/a"}},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b", "z"}, manifestIDs(registry))
+}
+
+func TestRegistryKeepsRegistrationOrderForEqualKeys(t *testing.T) {
+	registry, err := NewRegistry(
+		stubModule{manifest: Manifest{ID: "first", Name: "Same", Order: 10, Path: "/first"}},
+		stubModule{manifest: Manifest{ID: "second", Name: "Same", Order: 10, Path: "/second"}},
+		stubModule{manifest: Manifest{ID: "third", Name: "Same", Order: 10, Path: "/third"}},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first", "second", "third"}, manifestIDs(registry))
+}
+
+func TestRegistryDuplicatePrecedence(t *testing.T) {
+	registry, err := NewRegistry(
+		stubModule{manifest: Manifest{ID: "first", Name: "First", Order: 10, Path: "/first"}},
+		stubModule{manifest: Manifest{ID: "second", Name: "Second", Order: 20, Path: "/second"}},
+	)
+	require.NoError(t, err)
+
+	// One entry conflicts on both keys: its ID error wins over its path error.
+	err = registry.Register(stubModule{manifest: Manifest{ID: "first", Name: "Again", Path: "/first"}})
+	require.EqualError(t, err, `module "first" already registered`)
+
+	// The first registered entry's path conflict wins before the later ID.
+	err = registry.Register(stubModule{manifest: Manifest{ID: "second", Name: "Again", Path: "/first"}})
+	require.EqualError(t, err, `module path "/first" already registered`)
+}
+
+func manifestIDs(registry *Registry) []string {
+	manifests := registry.Manifests()
+	ids := make([]string, 0, len(manifests))
+	for _, manifest := range manifests {
+		ids = append(ids, manifest.ID)
+	}
+	return ids
+}
