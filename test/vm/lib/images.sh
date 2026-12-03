@@ -12,6 +12,13 @@
 # actual digest — on mismatch. A cached copy is re-verified before it is
 # reused, so a truncated or tampered file in the cache cannot be booted.
 #
+# An interrupted body (curl exit 18) is retried up to IMAGE_FETCH_ATTEMPTS
+# whole attempts (default 3), each into a fresh .partial.attempt-N file, so a
+# short body is never verified or promoted. curl's own --retry keeps covering
+# timeouts and connection-level transient errors; the attempt bound is
+# additive and fixed, and IMAGE_FETCH_RETRY_DELAY (default 5s) sets the wait
+# between attempts.
+#
 # shellcheck shell=bash
 
 set -euo pipefail
@@ -134,17 +141,61 @@ fetch_image() {
         return 0
     fi
 
-    image_log "downloading $IMAGE_URL"
-    local partial="$target.partial"
-    rm -f "$partial"
-    if ! curl --fail --location --silent --show-error \
-        --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 \
-        --output "$partial" "$IMAGE_URL"; then
-        rm -f "$partial"
-        image_fail "download failed: $IMAGE_URL"
-    fi
+    # A truncated transfer is not a transient HTTP failure that curl retries on
+    # its own: `--retry` covers timeouts, 408/429/5xx and connection failures,
+    # but an interrupted body (curl exit 18, "transfer closed with N bytes
+    # remaining") ends the transfer and leaves a short file behind. Retry such
+    # a transfer a fixed number of times, whole and into a fresh output file, so
+    # a short file from an earlier attempt can never be verified or promoted.
+    # The retry loop is additive to curl's own transient retries, so the number
+    # of transfers stays bounded by IMAGE_FETCH_ATTEMPTS * (1 + 3) and the delay
+    # between attempts is fixed. Exit 92 (an HTTP/2 stream that did not close
+    # cleanly) is the other body-level failure a fresh attempt can resolve.
+    local attempts="${IMAGE_FETCH_ATTEMPTS:-3}"
+    local retry_delay="${IMAGE_FETCH_RETRY_DELAY:-5}"
+    [[ "$attempts" =~ ^[1-9][0-9]*$ ]] ||
+        image_fail "IMAGE_FETCH_ATTEMPTS must be a positive integer, got '$attempts'"
+    [[ "$retry_delay" =~ ^[0-9]+$ ]] ||
+        image_fail "IMAGE_FETCH_RETRY_DELAY must be a non-negative integer, got '$retry_delay'"
 
-    verify_image "$partial" "$IMAGE_ALGORITHM" "$IMAGE_DIGEST"
-    mv "$partial" "$target"
-    printf '%s\n' "$target"
+    local attempt=1 partial rc
+    while :; do
+        partial="$target.partial.attempt-$attempt"
+        rm -f "$partial"
+        image_log "downloading $IMAGE_URL (attempt $attempt of $attempts)"
+
+        rc=0
+        curl --fail --location --silent --show-error \
+            --proto '=https' --tlsv1.2 \
+            --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+            --retry 3 --retry-delay 5 \
+            --output "$partial" "$IMAGE_URL" || rc=$?
+
+        if [ "$rc" -eq 0 ]; then
+            # A digest mismatch is permanent, not transient: the pinned URL
+            # delivered bytes that are not the pinned image, so no retry can
+            # make them match. Remove the rejected body before failing.
+            if ! ( verify_image "$partial" "$IMAGE_ALGORITHM" "$IMAGE_DIGEST" ); then
+                rm -f "$partial"
+                exit 1
+            fi
+
+            mv "$partial" "$target"
+            printf '%s\n' "$target"
+            return 0
+        fi
+
+        rm -f "$partial"
+        if [ "$rc" -ne 18 ] && [ "$rc" -ne 92 ]; then
+            image_fail "download failed: $IMAGE_URL (curl exit $rc)"
+        fi
+
+        if [ "$attempt" -ge "$attempts" ]; then
+            image_fail "download failed after $attempts attempts: $IMAGE_URL (curl exit $rc)"
+        fi
+
+        image_log "download attempt $attempt was interrupted (curl exit $rc); retrying in ${retry_delay}s"
+        sleep "$retry_delay"
+        attempt=$((attempt + 1))
+    done
 }

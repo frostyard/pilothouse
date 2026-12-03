@@ -83,12 +83,40 @@ This section covers the pinning table and the host-side fetcher:
   cache is re-verified before it is reused, so a truncated or tampered copy
   cannot be handed to a caller. On success the verified path is the function's
   only standard output — progress and failures go to standard error.
+- **Interrupted transfers are retried, bounded.** curl's `--retry` covers
+  timeouts, 408/429/5xx and connection-level failures, but an interrupted body
+  (curl exit 18, "end of response with N bytes missing") ends the transfer and
+  leaves a short file that no retry of that transfer covers. `fetch_image` runs
+  up to `IMAGE_FETCH_ATTEMPTS` whole attempts (default 3, positive-integer
+  checked), each writing a fresh `$target.partial.attempt-<N>` file that is
+  removed before the next attempt, with a fixed `IMAGE_FETCH_RETRY_DELAY`
+  (default 5s) between attempts. The attempt bound is additive to curl's own
+  three transient retries, so transfers stay bounded at
+  `IMAGE_FETCH_ATTEMPTS * (1 + 3)`. Only body-level failures (curl exit 18 and
+  the unclean HTTP/2 stream close, 92) are retried; any other curl failure
+  fails at once. A digest mismatch is permanent: the rejected body is removed
+  and the function fails without retrying. `IMAGE_FETCH_ATTEMPTS` and
+  `IMAGE_FETCH_RETRY_DELAY` exist for the regression test; the harness never
+  sets them, so the defaults are what CI runs.
+- **`packaging/vm_image_fetch_test.go`** is the one test that executes this
+  library. It starts a local TLS origin, serves a body that stops short of its
+  declared `Content-Length` on the first request and the complete body on the
+  second, sources `lib/images.sh` through bash and calls the real `fetch_image`
+  with `VM_IMAGES_ENV` redirected at a temporary pinning table and
+  `CURL_CA_BUNDLE` at the origin's own certificate. It pins the #299 regression
+  (a truncated body must be retried into a fresh file and the promoted image
+  must match the pin and be the only file left in the cache), that a
+  permanently interrupted download fails after the attempt bound and leaves
+  nothing behind, and that a complete body with the wrong digest fails
+  immediately and is never promoted.
 
 **`packaging/vm_harness_test.go`** guards this from the existing `packaging` Go
 package, alongside `verify_install_test.go`, because this is Layer B of the same
-packaging verification chain. The guards are structural and **never execute the
-harness**: the only process any of them spawns is `shellcheck` (`--shell=bash`,
-skip-if-absent, the same runner shape `verify_install_test.go` uses). They parse
+packaging verification chain. These guards are structural and **never execute
+the harness**: the only process any of them spawns is `shellcheck` (`--shell=bash`,
+skip-if-absent, the same runner shape `verify_install_test.go` uses). The fetch
+regression test above is a separate file and is the only test that runs
+`fetch_image`. They parse
 `images.env` as text rather than sourcing it, assert both families' rows and the
 two literal image references, and assert the properties that make a pin worth
 anything — HTTPS, no `latest` path segment, and a digest whose hex length matches
