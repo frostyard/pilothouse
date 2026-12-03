@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -257,7 +258,124 @@ func TestVMFetchImageNeverPromotesAPermanentlyInterruptedDownload(t *testing.T) 
 		"a permanently interrupted download must leave no target and no staged partial behind")
 }
 
-// TestVMFetchImageRejectsACompleteButWrongDigest pins that a retry cannot turn a
+// TestVMFetchImageConcurrentFetchesUseDistinctStages pins the review-round-2
+// defect: the cache directory is shared between runs, so with a fixed staging
+// name two concurrent fetches of the same image share one file. Fetch B could
+// remove or overwrite the file fetch A had already verified, and A's rename
+// could then promote B's bytes without any digest check. The fix stages every
+// transfer in its own mktemp file.
+//
+// The two fetches are overlapped deterministically, not with sleeps: the first
+// request's handler blocks until the second fetch has started and its request
+// handler has recorded the cache directory, so both staging files exist and are
+// observable at the same instant. With a shared stage the second snapshot holds
+// one file, not two; with unique stages each fetch has its own, and neither can
+// promote a body the other wrote.
+func TestVMFetchImageConcurrentFetchesUseDistinctStages(t *testing.T) {
+	body := bytes.Repeat([]byte("concurrent-pinned-cloud-image\n"), 2048)
+	cacheDir := filepath.Join(t.TempDir(), "images")
+
+	const fetchers = 2
+	const targetName = "image.qcow2"
+
+	var mu sync.Mutex
+	snapshots := make([][]string, fetchers)
+	entered := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	release := make(chan struct{})
+	var listErr error
+
+	fixture := newVMImageFetchFixture(t, body, func(f *vmImageFetchFixture, w http.ResponseWriter, _ *http.Request) {
+		index := f.requests.count() - 1
+		if index < 0 || index >= fetchers {
+			f.complete(w)
+			return
+		}
+
+		entries, err := os.ReadDir(cacheDir)
+		if err != nil {
+			mu.Lock()
+			listErr = err
+			mu.Unlock()
+		} else {
+			stages := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				if entry.Name() != targetName {
+					stages = append(stages, entry.Name())
+				}
+			}
+			mu.Lock()
+			snapshots[index] = stages
+			mu.Unlock()
+		}
+
+		close(entered[index])
+		<-release
+		f.complete(w)
+	})
+
+	// fetch starts one fetch_image process and returns its result channel.
+	fetch := func() <-chan error {
+		result := make(chan error, 1)
+		go func() {
+			_, _, err := fixture.runFetchImage(t, "testfamily", cacheDir, 1, "")
+			result <- err
+		}()
+		return result
+	}
+
+	first := fetch()
+	select {
+	case <-entered[0]:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first fetch never reached the origin")
+	}
+
+	second := fetch()
+	select {
+	case <-entered[1]:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second fetch never reached the origin")
+	}
+
+	// Both requests are now parked at the origin with their staging files on
+	// disk, so this snapshot comparison is deterministic.
+	close(release)
+
+	require.NoError(t, <-first, "the first fetch must promote the verified image")
+	require.NoError(t, <-second, "the second fetch must promote the verified image")
+
+	mu.Lock()
+	err := listErr
+	firstStages, secondStages := snapshots[0], snapshots[1]
+	mu.Unlock()
+
+	require.NoError(t, err)
+	require.Lenf(t, firstStages, 1,
+		"the first in-flight fetch must own exactly one staging file")
+	require.Lenf(t, secondStages, 2,
+		"two overlapping fetches must not share a staging path (saw %v)", secondStages)
+	require.Containsf(t, secondStages, firstStages[0],
+		"the first fetch's stage must still exist while the second fetch runs")
+	for _, stage := range secondStages {
+		require.Truef(t, strings.HasPrefix(stage, ".image-fetch."),
+			"staging must use a per-transfer name inside the cache directory, got %q", stage)
+	}
+	require.NotEqualf(t, secondStages[0], secondStages[1],
+		"the two fetches must use distinct staging files, got %v", secondStages)
+
+	target := filepath.Join(cacheDir, targetName)
+	downloaded, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Truef(t, bytes.Equal(body, downloaded),
+		"the promoted image must be the verified body: expected %d bytes, got %d", len(body), len(downloaded))
+
+	sum := sha256.Sum256(downloaded)
+	require.Equalf(t, fixture.digest, hex.EncodeToString(sum[:]),
+		"the promoted image must match the pinned digest")
+	require.Equalf(t, []string{targetName}, cacheEntries(t, cacheDir),
+		"each fetch must clean up only its own stage, leaving the verified image alone")
+}
+
 // wrong body into a good one: a complete transfer whose digest does not match
 // the pin fails immediately, naming both digests, and is never promoted.
 func TestVMFetchImageRejectsACompleteButWrongDigest(t *testing.T) {

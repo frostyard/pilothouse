@@ -88,9 +88,12 @@ This section covers the pinning table and the host-side fetcher:
   (curl exit 18, "end of response with N bytes missing") ends the transfer and
   leaves a short file that no retry of that transfer covers. `fetch_image` runs
   up to `IMAGE_FETCH_ATTEMPTS` whole attempts (default 3, positive-integer
-  checked), each writing a fresh `$target.partial.attempt-<N>` file that is
-  removed before the next attempt, with a fixed `IMAGE_FETCH_RETRY_DELAY`
-  (default 5s) between attempts. The attempt bound is additive to curl's own
+  checked), each writing its own `mktemp` staging file inside the cache
+  directory, with a fixed `IMAGE_FETCH_RETRY_DELAY` (default 5s) between
+  attempts. A staging name is unique per fetch and per attempt, so concurrent
+  fetches of the same image never share a stage, each fetch removes only the
+  file it created, and the final rename stays atomic on the destination
+  filesystem. The attempt bound is additive to curl's own
   three transient retries, so transfers stay bounded at
   `IMAGE_FETCH_ATTEMPTS * (1 + 3)`. Only body-level failures (curl exit 18 and
   the unclean HTTP/2 stream close, 92) are retried; any other curl failure
@@ -107,8 +110,11 @@ This section covers the pinning table and the host-side fetcher:
   (a truncated body must be retried into a fresh file and the promoted image
   must match the pin and be the only file left in the cache), that a
   permanently interrupted download fails after the attempt bound and leaves
-  nothing behind, and that a complete body with the wrong digest fails
-  immediately and is never promoted.
+  nothing behind, that a complete body with the wrong digest fails
+  immediately and is never promoted, and that two overlapping fetches of the
+  same image hold distinct staging files at the same moment. The overlap test
+  parks both requests at the origin instead of sleeping, so a shared staging
+  path is caught deterministically rather than by a race window.
 
 **`packaging/vm_harness_test.go`** guards this from the existing `packaging` Go
 package, alongside `verify_install_test.go`, because this is Layer B of the same

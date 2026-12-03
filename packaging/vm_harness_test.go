@@ -1727,7 +1727,7 @@ const (
 	vmGuestLibraryNormalizedSHA256    = "856fba29f3d9f140efa6a6fb3b40e67ee926f50383adfe69107b8f76c9ba3825"
 	vmCredentialsGeneratorSHA256      = "756411b43641a9b86db342719fd75cdba7f0ee87db0c6cd19efe982b5c4938cf"
 	vmOrchestratorNormalizedSHA256    = "6b9c10656a9baf5054945ebc33c651e1e35cae8f2567997dd6065f6ebf926875"
-	vmImagesLibraryNormalizedSHA256   = "8acf3b44aa3a6abba3f102239e40f6c27000bd56860bf78b3c6692287ab31182"
+	vmImagesLibraryNormalizedSHA256   = "498c790d0d005551ada841dd74a29bcfb52aee9a1d325098008b88ff41b72d49"
 	vmVMLibraryNormalizedSHA256       = "92af990d8a1e8a91410e8da265ba6a7bb05e59887953f0a36233d557b836c5e4"
 	vmSSHLibraryNormalizedSHA256      = "b69784594900242a15546bd71c9598ca23a4bdc6e48355a34edcb7fc7dd4517d"
 	vmDiagnosticsNormalizedSHA256     = "1b38b1b39502242aa500c628dbfea6abb5cd5b128a37caca00dcd6b0aa9c29de"

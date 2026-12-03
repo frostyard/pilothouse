@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-03",
+  "scope": "vm-harness",
+  "correction": "Stage each VM image fetch in a unique mktemp file inside the cache directory so concurrent fetches of the same image never share a path, each fetch cleans up only its own stage, and no fetch can rename another's unchecked body over the verified target.",
+  "evidence": "frostyard/pilothouse#299, cross-review round 2 of head 117751054f56f547a85665487d88259ed3126376",
+  "promoted_to": "docs/design/vm-harness.md"
+}

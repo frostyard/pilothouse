@@ -13,11 +13,13 @@
 # reused, so a truncated or tampered file in the cache cannot be booted.
 #
 # An interrupted body (curl exit 18) is retried up to IMAGE_FETCH_ATTEMPTS
-# whole attempts (default 3), each into a fresh .partial.attempt-N file, so a
-# short body is never verified or promoted. curl's own --retry keeps covering
-# timeouts and connection-level transient errors; the attempt bound is
-# additive and fixed, and IMAGE_FETCH_RETRY_DELAY (default 5s) sets the wait
-# between attempts.
+# whole attempts (default 3), each into its own mktemp staging file inside the
+# cache directory, so a short body is never verified or promoted. The staging
+# name is unique per fetch and per attempt: concurrent fetches of the same image
+# never share a path, and one fetch never removes or promotes bytes another
+# fetch is still writing. curl's own --retry keeps covering timeouts and
+# connection-level transient errors; the attempt bound is additive and fixed,
+# and IMAGE_FETCH_RETRY_DELAY (default 5s) sets the wait between attempts.
 #
 # shellcheck shell=bash
 
@@ -151,6 +153,13 @@ fetch_image() {
     # of transfers stays bounded by IMAGE_FETCH_ATTEMPTS * (1 + 3) and the delay
     # between attempts is fixed. Exit 92 (an HTTP/2 stream that did not close
     # cleanly) is the other body-level failure a fresh attempt can resolve.
+    #
+    # The cache directory is shared across runs, so a fixed staging name would
+    # be shared by concurrent fetches of the same image: fetch B could delete or
+    # truncate the file fetch A has already verified, and A's rename could then
+    # promote B's unchecked body. mktemp gives every transfer its own file on
+    # the destination filesystem, so the final rename stays atomic and each
+    # fetch removes only the stage it created.
     local attempts="${IMAGE_FETCH_ATTEMPTS:-3}"
     local retry_delay="${IMAGE_FETCH_RETRY_DELAY:-5}"
     [[ "$attempts" =~ ^[1-9][0-9]*$ ]] ||
@@ -160,8 +169,8 @@ fetch_image() {
 
     local attempt=1 partial rc
     while :; do
-        partial="$target.partial.attempt-$attempt"
-        rm -f "$partial"
+        partial="$(mktemp "$cache_dir/.image-fetch.XXXXXX")" ||
+            image_fail "could not create a staging file in $cache_dir"
         image_log "downloading $IMAGE_URL (attempt $attempt of $attempts)"
 
         rc=0
@@ -180,7 +189,10 @@ fetch_image() {
                 exit 1
             fi
 
-            mv "$partial" "$target"
+            mv "$partial" "$target" || {
+                rm -f "$partial"
+                image_fail "could not promote verified image to $target"
+            }
             printf '%s\n' "$target"
             return 0
         fi
